@@ -8,6 +8,7 @@ import { AnimeStaffRepository } from './repository/animeStaff.repository'
 import { AnimeCharacterStaffLinkEntity } from './repository/animeCharacterStaffLink.entity'
 import { AnimeCharacterStaffLinkRepository } from './repository/animeCharacterStaffLink.repository'
 import { AnimeSeasonRepository } from './repository/anime-season.repository'
+import { AnimeCharacterAnimeLinkRepository } from './repository/animeCharacterAnimeLink.repository'
 import { MyanimelistlinkRepository } from '../myanimelist/repository/myanimelist.repository'
 
 @Module({
@@ -20,6 +21,7 @@ import { MyanimelistlinkRepository } from '../myanimelist/repository/myanimelist
       AnimeCharacterStaffLinkRepository,
       AnimeSeasonRepository,
       MyanimelistlinkRepository,
+      AnimeCharacterAnimeLinkRepository,
     ]),
   ],
   providers: [AnimeService],

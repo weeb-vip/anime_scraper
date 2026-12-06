@@ -36,6 +36,13 @@ import {
   parsePublished,
   SidebarRow,
 } from './mangaPage'
+import {
+  readMangaCharacters,
+  toMangaCharacters,
+  malCharacterIdFromUrl,
+  MangaCharacter,
+  RawMangaCharacter,
+} from './mangaCharacters'
 
 @Injectable()
 export class MyanimelistService {
@@ -981,6 +988,22 @@ export class MyanimelistService {
 
     await this.linkAdaptedAnime(page, work.id, rowText(rows, 'type'))
 
+    // Characters are their own task, exactly as on the anime side: a separate
+    // page load through the same cluster, so they share its concurrency cap,
+    // retry limit and captcha handling, and `--data` can skip them.
+    if (this.scrapeDataTypes.has('characters')) {
+      try {
+        await this.puppeteerService.getManager().queue({
+          url: sanitizedURL,
+          id: work.id,
+          type: 'manga_characters',
+        })
+        this.logger.debug(`Queued character scraping for work ${work.id}`)
+      } catch (e) {
+        this.logger.error(`Error queuing character scraping for work ${work.id}`, e)
+      }
+    }
+
     this.scrapeRecordService.recordSuccessfulScrape(sanitizedURL)
     this.logger.info(`Scraped manga ${titleEn || titleJp} (${work.id})`)
   }
@@ -1036,6 +1059,117 @@ export class MyanimelistService {
       // Losing the back-link is not a reason to lose the work that was scraped.
       this.logger.warn(`Could not link adapted anime for work ${workId}: ${e.message}`)
     }
+  }
+
+  /**
+   * The characters tab of a manga page: /manga/<id>/<slug>/characters.
+   *
+   * The manga counterpart of scrapeCharactersAndStaff, with the same page
+   * handling, minus voice actors -- a manga has none. Each character goes into
+   * the same anime_character table, found by its MAL character id, so Alucard
+   * here is the row Hellsing's anime already links to. The work only gains a
+   * link.
+   */
+  public async scrapeMangaCharacters({ page, data }: any): Promise<void> {
+    const url: string = typeof data === 'string' ? data : (data.url || '')
+    const workId: string = data.id ? data.id.toString() : ''
+
+    if (!url || !workId) {
+      this.logger.warn(`Missing url or id for manga character scraping. Data: ${JSON.stringify(data)}`)
+      return
+    }
+
+    try {
+      if (page.isClosed()) {
+        this.logger.warn(`Page is closed, skipping manga character scraping for ${url}`)
+        return
+      }
+
+      await page.setDefaultNavigationTimeout(5 * 60 * 1000)
+      const pageLoaded: boolean = await this.gotoWithTimeout(page, `${url}/characters`)
+      if (!pageLoaded) {
+        this.logger.warn(`Continuing with partial page load for characters: ${url}/characters`)
+      }
+      await this.handleCaptchas(page)
+    } catch (sessionError) {
+      this.logger.warn(`Session error accessing ${url}/characters: ${sessionError.message}`)
+      return
+    }
+
+    let raw: RawMangaCharacter[]
+    try {
+      raw = await page.evaluate(readMangaCharacters)
+    } catch (evalError) {
+      this.logger.warn(`Failed to extract manga characters from ${url}: ${evalError.message}`)
+      return
+    }
+
+    const characters: MangaCharacter[] = toMangaCharacters(raw)
+    if (characters.length === 0) {
+      this.logger.debug(`No characters found for ${url}`)
+      return
+    }
+
+    const needProfile: MangaCharacter[] = await this.saveMangaCharacters(workId, characters)
+
+    // Profiles only for characters nothing has filled in yet. A character an
+    // anime scrape already reached has its profile, and fetching it again
+    // per work would multiply MAL requests for nothing.
+    for (const character of needProfile) {
+      try {
+        await this.puppeteerService.clusterManager.queue({
+          url: character.url,
+          characterName: character.name,
+          malCharacterId: character.malCharacterId,
+        }, async ({ page, data }) => {
+          try {
+            if (!page.isClosed()) {
+              await this.scrapeCharacterDetails({ page, data })
+            }
+          } catch (err) {
+            this.logger.warn(`Error scraping character details for ${data.url}: ${err.message}`)
+          }
+        })
+      } catch (queueError) {
+        this.logger.warn(`Failed to queue character detail scraping for ${character.url}: ${queueError.message}`)
+      }
+    }
+  }
+
+  /**
+   * Writes a work's characters: one shared row per MAL character id, one link
+   * per appearance. Returns the characters still missing a profile.
+   *
+   * A character seen first in a manga has no anime, so anime_id stays null
+   * and the legacy role column takes the manga role; neither is touched on a
+   * row an anime already created.
+   */
+  public async saveMangaCharacters(
+    workId: string,
+    characters: MangaCharacter[],
+  ): Promise<MangaCharacter[]> {
+    const needProfile: MangaCharacter[] = []
+
+    for (const character of characters) {
+      try {
+        const saved: AnimeCharacterEntity = await this.animeService.upsertCharacterByMalId(
+          character.malCharacterId,
+          { name: character.name, image: character.image },
+          { animeID: null, role: character.role },
+        )
+        await this.workService.linkCharacter(workId, saved.id, saved.name, character.role)
+
+        if (!saved.title && !saved.summary) {
+          needProfile.push(character)
+        }
+      } catch (err) {
+        this.logger.warn(`Error saving character ${character.name} for work ${workId}: ${err.message}`)
+      }
+    }
+
+    this.logger.debug(`Saved ${characters.length} characters for work ${workId}`)
+
+    return needProfile
   }
 
   public async scrapeCharactersAndStaff({ page, data }: any) {
@@ -1169,6 +1303,20 @@ export class MyanimelistService {
         const upsertedCharacter = await this.animeService.upsertAnimeCharacter(animeId, character);
         this.logger.debug(`Upserted character: ${upsertedCharacter.name} with ID: ${upsertedCharacter.id}`);
 
+        // The shared character row and this anime's link to it. The legacy
+        // per-anime row above stays the one voice actors hang off, because
+        // that is what anime-api reads today.
+        try {
+          await this.animeService.linkCharacterToAnime(
+            animeId,
+            upsertedCharacter,
+            malCharacterIdFromUrl(characterLink),
+            role,
+          );
+        } catch (linkError) {
+          this.logger.warn(`Could not link character ${characterName} to anime ${animeId}: ${linkError.message}`);
+        }
+
         // Process voice actors from the extracted data
         for (const voiceActorData of tableData.voiceActors) {
           const voiceActorName = voiceActorData.name || 'Unknown Unknown';
@@ -1220,6 +1368,7 @@ export class MyanimelistService {
             url: characterLink.url,
             animeId,
             characterName: characterLink.name,
+            malCharacterId: malCharacterIdFromUrl(characterLink.url),
           }, async ({ page, data }) => {
             try {
               if (!page.isClosed()) {
@@ -1262,8 +1411,11 @@ export class MyanimelistService {
 
   public async scrapeCharacterDetails({ page, data }: any) {
     const url: string = data.url;
-    const animeId: string = data.animeId.toString();
+    // Absent when queued from a manga: there is no per-anime row to write,
+    // only the shared character, which is found by its MAL id.
+    const animeId: string | null = data.animeId ? data.animeId.toString() : null;
     const characterName: string = data.characterName;
+    const malCharacterId: number | null = data.malCharacterId || null;
 
     await page.setDefaultNavigationTimeout(5 * 60 * 1000);
     const pageLoaded = await this.gotoWithTimeout(page, url);
@@ -1312,6 +1464,17 @@ export class MyanimelistService {
         this.logger.debug(`Could not extract character summary from ${url}`);
       }
 
+      if (malCharacterId) {
+        await this.animeService.updateCharacterProfile(malCharacterId, {
+          title: nameJp,
+          summary,
+        });
+      }
+      if (!animeId) {
+        this.logger.debug(`Updated character profile: ${characterName} (MAL ${malCharacterId})`);
+        return;
+      }
+
       const character = new AnimeCharacterEntity();
       character.animeID = animeId;
       character.name = characterName; // Use original name for consistency
@@ -1333,6 +1496,10 @@ export class MyanimelistService {
 
     } catch (error) {
       this.logger.error(`Error scraping character details for ${url}: ${error.message}`);
+      if (!animeId) {
+        // The shared row already exists with what the list page gave it.
+        return;
+      }
       // Still try to save basic character info
       const character = new AnimeCharacterEntity();
       character.animeID = animeId;
