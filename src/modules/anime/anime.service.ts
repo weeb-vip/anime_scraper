@@ -10,6 +10,7 @@ import { AnimeStaffEntity } from './repository/animeStaff.entity'
 import { AnimeCharacterStaffLinkRepository } from './repository/animeCharacterStaffLink.repository'
 import { AnimeCharacterStaffLinkEntity } from './repository/animeCharacterStaffLink.entity'
 import { AnimeSeasonRepository } from './repository/anime-season.repository'
+import { AnimeCharacterAnimeLinkRepository } from './repository/animeCharacterAnimeLink.repository'
 import { AnimeSeasonEntity, SeasonStatus } from './repository/anime-season.entity'
 import { MyanimelistlinkRepository } from '../myanimelist/repository/myanimelist.repository'
 import { RECORD_TYPE } from '../myanimelist/repository/interface'
@@ -25,6 +26,7 @@ export class AnimeService {
     private readonly animeCharacterStaffLinkRepository: AnimeCharacterStaffLinkRepository,
     private readonly animeSeasonRepository: AnimeSeasonRepository,
     private readonly myanimelistlinkRepository: MyanimelistlinkRepository,
+    private readonly animeCharacterAnimeLinkRepository: AnimeCharacterAnimeLinkRepository,
   ) {}
 
   /**
@@ -120,6 +122,81 @@ export class AnimeService {
       ...character,
       animeID: animeID,
     })
+  }
+
+  /**
+   * Records that a character appears in an anime, on the shared character row.
+   *
+   * `legacy` is the per-anime row upsertAnimeCharacter just wrote -- still
+   * written so anime-api keeps reading anime_character.anime_id unchanged.
+   * The MAL character id resolves it to the one row every anime and work
+   * shares (promoting `legacy` if this is the first sighting), and the link
+   * carries this anime's role.
+   *
+   * The migration seeded one link per legacy row. When the character resolves
+   * elsewhere, that seeded link is dropped so the anime does not list the same
+   * character twice.
+   */
+  async linkCharacterToAnime(
+    animeID: string,
+    legacy: AnimeCharacterEntity,
+    malCharacterID: number | null,
+    role: string,
+  ): Promise<AnimeCharacterEntity> {
+    const canonical: AnimeCharacterEntity =
+      await this.animeCharacterRepository.resolveCanonical(legacy, malCharacterID)
+
+    await this.animeCharacterAnimeLinkRepository.upsert({
+      animeID,
+      characterID: canonical.id,
+      characterName: canonical.name || legacy.name,
+      role: role || 'Unknown',
+    })
+
+    if (canonical.id !== legacy.id) {
+      await this.animeCharacterAnimeLinkRepository.removeLink(animeID, legacy.id)
+    }
+
+    return canonical
+  }
+
+  /**
+   * The character with this MAL id, created if this is the first time any
+   * title has named it. `onInsert` only seeds a new row -- see
+   * AnimeCharacterRepository.upsertByMalCharacterId.
+   */
+  upsertCharacterByMalId(
+    malCharacterID: number,
+    identity: Partial<AnimeCharacterEntity>,
+    onInsert: Partial<AnimeCharacterEntity> = {},
+  ): Promise<AnimeCharacterEntity> {
+    return this.animeCharacterRepository.upsertByMalCharacterId(
+      malCharacterID,
+      identity,
+      onInsert,
+    )
+  }
+
+  /**
+   * Fills profile fields from a character's own page onto the shared row.
+   * Only fields with a value are written, and only to a row that exists: the
+   * profile is always queued after the row was created.
+   */
+  async updateCharacterProfile(
+    malCharacterID: number,
+    profile: Partial<Pick<AnimeCharacterEntity, 'title' | 'summary' | 'name' | 'image'>>,
+  ): Promise<void> {
+    const fields: Partial<AnimeCharacterEntity> = Object.keys(profile).reduce(
+      (out: Partial<AnimeCharacterEntity>, key: string) =>
+        profile[key] === null || profile[key] === undefined
+          ? out
+          : { ...out, [key]: profile[key] },
+      {},
+    )
+    if (Object.keys(fields).length === 0) {
+      return
+    }
+    await this.animeCharacterRepository.update({ malCharacterID }, fields)
   }
 
   upsertAnimeStaff(staff: AnimeStaffEntity) {

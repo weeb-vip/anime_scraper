@@ -19,8 +19,10 @@ class ClusterManager {
         headless,
         args: [
           '--window-size=1400,900',
-          '--remote-debugging-port=9222',
-          '--remote-debugging-address=0.0.0.0', // You know what your doing?
+          // No fixed --remote-debugging-port: puppeteer picks a free one per
+          // launch. A hard-coded 9222 meant a Chrome left behind by a killed run
+          // (or a second run alongside) held the port, and every later launch
+          // timed out or lost its pages with "Target closed".
           '--disable-gpu',
           '--disable-dev-shm-usage',
           '--disable-extensions',

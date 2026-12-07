@@ -230,12 +230,17 @@ export class ScraperService {
   ) {
     await this.puppeteerService.setup(limit, headless)
 
+    // Routes the follow-up tasks a manga page queues, the way the anime
+    // crawls route characters_staff.
     await this.puppeteerService
       .getManager()
-      .task(
-        async ({ page, data }: any) =>
-          this.myanimelistService.scrapeMangaPage({ page, data }),
-      )
+      .task(async ({ page, data }: any) => {
+        if (data.type === 'manga_characters') {
+          return this.myanimelistService.scrapeMangaCharacters({ page, data })
+        }
+
+        return this.myanimelistService.scrapeMangaPage({ page, data })
+      })
 
     this.puppeteerService
       .getManager()
