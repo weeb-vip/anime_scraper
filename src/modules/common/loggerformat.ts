@@ -1,6 +1,12 @@
 import { format } from 'winston'
 import * as colors from 'colors'
 import { format as formatDate } from 'date-fns'
+import {
+  currentItemScope,
+  ItemScope,
+  itemTag,
+  noteItemWarning,
+} from '../progress/itemContext'
 
 // One colour per level, so a single console transport can do what four used to.
 //
@@ -26,9 +32,23 @@ export const alignColorsAndTime = (service: string, color?: string) =>
       const timestamp: string = formatDate(new Date(), 'yy-MM-dd HH:mm:ss')
       const paint = colors[color || LEVEL_COLORS[info.level] || 'yellow']
 
+      // A line written while a task runs belongs to that task's item: tag it,
+      // so the admin panel can show an item's own lines, and count its
+      // warnings, which make the item "partial" rather than "ok".
+      const scope: ItemScope | undefined = currentItemScope()
+      const itemId: string | undefined =
+        (info.itemId as string | undefined) || (scope && scope.id)
+      if (scope && !info.itemId && info.level === 'warn') {
+        noteItemWarning(String(info.message))
+      }
+
       return (
         colors.green(`[Scraper] - ${timestamp}\t`) +
-        paint(`${info.level.toUpperCase()} [${service}] ${info.message}`)
+        paint(
+          `${info.level.toUpperCase()} [${service}] ${itemTag(itemId)}${
+            info.message
+          }`,
+        )
       )
     }),
   )

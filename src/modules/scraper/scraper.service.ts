@@ -5,6 +5,8 @@ import { MyanimelistService } from '../myanimelist/myanimelist.service'
 import { PuppeteerService } from '../puppeteer/puppeteer.service'
 import { ScrapeRecordService } from '../scrape_record/scrape_record.service'
 import { SeasonYear } from '../common/season.types'
+import { classifyItem } from '../progress/itemTracker'
+import { ItemSpec } from '../progress/itemSpecs'
 
 @Injectable()
 export class ScraperService {
@@ -39,18 +41,6 @@ export class ScraperService {
     await this.puppeteerService
       .getManager()
       .task(this.anidbService.collectAnime)
-    this.puppeteerService
-      .getManager()
-      .getCluster()
-      .on('taskerror', (err: any, data: any, willRetry: any) => {
-        if (willRetry) {
-          console.warn(
-            `Encountered an error while crawling ${data}. ${err.message}\nThis job will be retried`,
-          )
-        } else {
-          console.error(`Failed to crawl ${data}: ${err.message}`)
-        }
-      })
     const urls = this.anidbService.generateAnimeURLs()
     await Promise.all(
       urls.map((url: string) => this.puppeteerService.getManager().queue(url)),
@@ -67,18 +57,6 @@ export class ScraperService {
     await this.puppeteerService
       .getManager()
       .task(this.myanimelistService.collectAnime.bind(this.myanimelistService))
-    this.puppeteerService
-      .getManager()
-      .getCluster()
-      .on('taskerror', (err: any, data: any, willRetry: any) => {
-        if (willRetry) {
-          this.logger.warn(
-            `Encountered an error while crawling ${data}. ${err.message}\nThis job will be retried`,
-          )
-        } else {
-          this.logger.error(`Failed to crawl ${data}: ${err.message}`)
-        }
-      })
     const urls = await this.myanimelistService.generateAnimeListURLs()
     await Promise.all(
       urls.map((url: string) => this.puppeteerService.getManager().queue(url)),
@@ -111,18 +89,6 @@ export class ScraperService {
     await this.puppeteerService
       .getManager()
       .task(this.myanimelistService.collectManga.bind(this.myanimelistService))
-    this.puppeteerService
-      .getManager()
-      .getCluster()
-      .on('taskerror', (err: any, data: any, willRetry: any) => {
-        if (willRetry) {
-          this.logger.warn(
-            `Encountered an error while crawling ${data}. ${err.message}\nThis job will be retried`,
-          )
-        } else {
-          this.logger.error(`Failed to crawl ${data}: ${err.message}`)
-        }
-      })
 
     const urls: string[] = this.myanimelistService.generateMangaListURLs(pages)
     this.logger.info(`Collecting manga from ${urls.length} ranking pages`)
@@ -165,18 +131,6 @@ export class ScraperService {
     // Register the dispatcher as the task handler
     await this.puppeteerService.getManager().task(taskDispatcher)
 
-    this.puppeteerService
-      .getManager()
-      .getCluster()
-      .on('taskerror', (err: any, data: any, willRetry: any) => {
-        if (willRetry) {
-          this.logger.warn(
-            `Encountered an error while crawling ${data}. ${err.message}\nThis job will be retried`,
-          )
-        } else {
-          this.logger.error(`Failed to crawl ${data}: ${err.message}`)
-        }
-      })
     let processUrls: string[] = null
     if (urls) {
       processUrls = urls
@@ -242,19 +196,6 @@ export class ScraperService {
         }
 
         return this.myanimelistService.scrapeMangaPage({ page, data })
-      })
-
-    this.puppeteerService
-      .getManager()
-      .getCluster()
-      .on('taskerror', (err: any, data: any, willRetry: any) => {
-        if (willRetry) {
-          this.logger.warn(
-            `Encountered an error while crawling ${data}. ${err.message}\nThis job will be retried`,
-          )
-        } else {
-          this.logger.error(`Failed to crawl ${data}: ${err.message}`)
-        }
       })
 
     let processUrls: string[] = urls && urls.length > 0 ? urls : param
@@ -325,18 +266,6 @@ export class ScraperService {
     // Register the dispatcher as the task handler
     await this.puppeteerService.getManager().task(taskDispatcher)
 
-    this.puppeteerService
-      .getManager()
-      .getCluster()
-      .on('taskerror', (err: any, data: any, willRetry: any) => {
-        if (willRetry) {
-          this.logger.warn(
-            `Encountered an error while crawling ${data}. ${err.message}\nThis job will be retried`,
-          )
-        } else {
-          this.logger.error(`Failed to crawl ${data}: ${err.message}`)
-        }
-      })
     let processUrls: string[] = null
     if (urls) {
       processUrls = urls
@@ -382,18 +311,6 @@ export class ScraperService {
       .task(
         this.myanimelistService.collectNewAnime.bind(this.myanimelistService),
       )
-    this.puppeteerService
-      .getManager()
-      .getCluster()
-      .on('taskerror', (err: any, data: any, willRetry: any) => {
-        if (willRetry) {
-          this.logger.warn(
-            `Encountered an error while crawling ${data}. ${err.message}\nThis job will be retried`,
-          )
-        } else {
-          this.logger.error(`Failed to crawl ${data}: ${err.message}`)
-        }
-      })
     const urls = await this.myanimelistService.generateNewlyAddedURLs()
     await Promise.all(
       urls.map((url: string) => this.puppeteerService.getManager().queue(url)),
@@ -440,19 +357,6 @@ export class ScraperService {
     }
 
     await this.puppeteerService.getManager().task(taskDispatcher)
-
-    this.puppeteerService
-      .getManager()
-      .getCluster()
-      .on('taskerror', (err: any, data: any, willRetry: any) => {
-        if (willRetry) {
-          this.logger.warn(
-            `Encountered an error while crawling ${data}. ${err.message}\nThis job will be retried`,
-          )
-        } else {
-          this.logger.error(`Failed to crawl ${data}: ${err.message}`)
-        }
-      })
 
     const urls: string[] = await this.myanimelistService.generateYearURLs(year)
 
@@ -513,19 +417,6 @@ export class ScraperService {
     // Register the dispatcher as the task handler
     await this.puppeteerService.getManager().task(taskDispatcher)
 
-    this.puppeteerService
-      .getManager()
-      .getCluster()
-      .on('taskerror', (err: any, data: any, willRetry: any) => {
-        if (willRetry) {
-          this.logger.warn(
-            `Encountered an error while crawling ${data}. ${err.message}\nThis job will be retried`,
-          )
-        } else {
-          this.logger.error(`Failed to crawl ${data}: ${err.message}`)
-        }
-      })
-
     const seasonalURL = this.myanimelistService.generateSeasonalURL(seasonYear)
     this.logger.info(`Collecting seasonal anime from: ${seasonalURL}`)
 
@@ -539,6 +430,57 @@ export class ScraperService {
     await this.puppeteerService.getManager().close()
 
     this.logger.info(`Completed seasonal anime scraping for ${seasonYear}`)
+    return 'ok'
+  }
+
+  /**
+   * Runs a given list of pages of any kind: the retry of a run's failed items.
+   *
+   * Each page goes to the handler its kind uses in a normal run, with the
+   * data it was first queued with, and queues the same follow-ups (an anime
+   * still queues its cast and episode lists, subject to --data).
+   */
+  async scrapeItems(
+    specs: ItemSpec[],
+    headless: boolean,
+    limit?: number,
+    dataTypes?: string[],
+  ) {
+    this.logger.info(`Re-running ${specs.length} items`)
+
+    await this.puppeteerService.setup(limit || 1, headless)
+    this.myanimelistService.setScrapeDataTypes(dataTypes)
+
+    const taskDispatcher = async ({ page, data }: any) => {
+      switch (classifyItem(data)) {
+        case 'cast':
+          return this.myanimelistService.scrapeCharactersAndStaff({
+            page,
+            data,
+          })
+        case 'episodes':
+          return this.myanimelistService.scrapeEpisode({ page, data })
+        case 'character':
+          return this.myanimelistService.scrapeCharacterDetails({ page, data })
+        case 'person':
+          return this.myanimelistService.scrapeVoiceActorDetails({ page, data })
+        case 'manga':
+          return this.myanimelistService.scrapeMangaPage({ page, data })
+        case 'manga_cast':
+          return this.myanimelistService.scrapeMangaCharacters({ page, data })
+        default:
+          return this.myanimelistService.scrapeAnimePage({ page, data })
+      }
+    }
+    await this.puppeteerService.getManager().task(taskDispatcher)
+
+    for (const spec of specs) {
+      await this.puppeteerService.getManager().queue(spec.data)
+    }
+    await this.puppeteerService.getManager().idle()
+    await this.puppeteerService.getManager().close()
+
+    this.logger.info(`Finished re-running ${specs.length} items`)
     return 'ok'
   }
 }

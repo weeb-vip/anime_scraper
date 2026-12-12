@@ -14,6 +14,7 @@ import { AnimeCharacterEntity } from '../anime/repository/animeCharacters.entity
 import { SeasonYear, parseSeasonYear, Season } from '../common/season.types'
 import { WorkService } from '../work/work.service'
 import { cleanScrapedList } from '../common/scrapedList'
+import { labelCurrentItem } from '../progress/itemContext'
 import { RECORD_TYPE } from './repository/interface'
 import { MyanimelistlinkRepository } from './repository/myanimelist.repository'
 import { IAnimeRequest } from './interfaces'
@@ -414,6 +415,8 @@ export class MyanimelistService {
       await this.puppeteerService.getManager().queue({
         url: link.url,
         seasonYear: seasonYear,
+        // Only for the progress view's label; scrapeAnimePage ignores it.
+        title: link.name,
       })
     }
   }
@@ -704,6 +707,8 @@ export class MyanimelistService {
     const sanitizedURL = url.split('?')[0]
 
     // Use the new method that enforces MyAnimeList link requirement
+    labelCurrentItem(parsedData.title_en || parsedData.title_jp)
+
     const upsertedAnime =
       await this.animeService.upsertAnimeWithMyAnimeListLink(
         {
@@ -767,6 +772,7 @@ export class MyanimelistService {
           {
             url,
             id: upsertedAnime.id,
+            type: 'episodes',
           },
           async ({ page, data }) => {
             await this.scrapeEpisode({ page, data })
@@ -787,7 +793,10 @@ export class MyanimelistService {
       )
     }
 
-    this.scrapeRecordService.recordSuccessfulScrape(data)
+    // The URL, not data: seasonal runs queue an object, and its string form
+    // went into scrape_record.txt (and the log) as "[object Object]" -- which
+    // also meant a seasonal run could never be resumed from the record.
+    this.scrapeRecordService.recordSuccessfulScrape(url)
   }
 
   /**
@@ -1210,17 +1219,17 @@ export class MyanimelistService {
             url: character.url,
             characterName: character.name,
             malCharacterId: character.malCharacterId,
+            type: 'character',
           },
           async ({ page, data }) => {
-            try {
-              if (!page.isClosed()) {
-                await this.scrapeCharacterDetails({ page, data })
-              }
-            } catch (err) {
-              this.logger.warn(
-                `Error scraping character details for ${data.url}: ${err.message}`,
+            // Errors propagate: the cluster retries the task and counts it if it
+            // still fails, as it does every other kind of page.
+            if (page.isClosed()) {
+              throw new Error(
+                'Page closed before the character page could load',
               )
             }
+            await this.scrapeCharacterDetails({ page, data })
           },
         )
       } catch (queueError) {
@@ -1512,17 +1521,18 @@ export class MyanimelistService {
               animeId,
               characterName: characterLink.name,
               malCharacterId: malCharacterIdFromUrl(characterLink.url),
+              type: 'character',
             },
             async ({ page, data }) => {
-              try {
-                if (!page.isClosed()) {
-                  await this.scrapeCharacterDetails({ page, data })
-                }
-              } catch (err) {
-                this.logger.warn(
-                  `Error scraping character details for ${data.url}: ${err.message}`,
+              // Errors propagate. They used to be caught here and logged as a
+              // warning, so the cluster saw a success: no retry, and nothing
+              // counted the failure.
+              if (page.isClosed()) {
+                throw new Error(
+                  'Page closed before the character page could load',
                 )
               }
+              await this.scrapeCharacterDetails({ page, data })
             },
           )
         } catch (queueError) {
@@ -1539,22 +1549,23 @@ export class MyanimelistService {
       )
       for (const staffLink of staffLinks) {
         try {
+          // ClusterManager queues a voice actor once per run: every cast list
+          // they appear in names them, and each used to queue them again.
           await this.puppeteerService.clusterManager.queue(
             {
               url: staffLink.url,
               givenName: staffLink.givenName,
               familyName: staffLink.familyName,
+              type: 'voice_actor',
             },
             async ({ page, data }) => {
-              try {
-                if (!page.isClosed()) {
-                  await this.scrapeVoiceActorDetails({ page, data })
-                }
-              } catch (err) {
-                this.logger.warn(
-                  `Error scraping voice actor details for ${data.url}: ${err.message}`,
+              // Errors propagate, so the cluster retries and counts them.
+              if (page.isClosed()) {
+                throw new Error(
+                  'Page closed before the voice actor page could load',
                 )
               }
+              await this.scrapeVoiceActorDetails({ page, data })
             },
           )
         } catch (queueError) {
@@ -1681,7 +1692,7 @@ export class MyanimelistService {
       )
       if (!animeId) {
         // The shared row already exists with what the list page gave it.
-        return
+        throw error
       }
       // Still try to save basic character info
       const character = new AnimeCharacterEntity()
@@ -1700,6 +1711,9 @@ export class MyanimelistService {
 
       await this.animeService.upsertAnimeCharacter(animeId, character)
       this.logger.debug(`Saved basic character info: ${characterName}`)
+      // The basic row is saved, but the profile is not: fail the task so the
+      // cluster retries it, and the run counts it if it never succeeds.
+      throw error
     }
   }
 

@@ -14,6 +14,7 @@ import { MangaCommand } from './manga.command'
 import { SeasonalCommand } from './seasonal.command'
 import { YearCommand } from './year.command'
 import { ValidateCommand } from './validate.command'
+import { ItemsCommand } from './items.command'
 
 import { DeduplicateCommand } from './deduplicate.command'
 
@@ -56,6 +57,7 @@ import { DeduplicateCommand } from './deduplicate.command'
     SeasonalCommand,
     YearCommand,
     ValidateCommand,
+    ItemsCommand,
   ],
 })
 export class ScraperCommandModule {}
