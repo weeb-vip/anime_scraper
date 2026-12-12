@@ -163,10 +163,8 @@ export class ScraperService {
     }
 
     // Register the dispatcher as the task handler
-    await this.puppeteerService
-      .getManager()
-      .task(taskDispatcher)
-    
+    await this.puppeteerService.getManager().task(taskDispatcher)
+
     this.puppeteerService
       .getManager()
       .getCluster()
@@ -198,7 +196,11 @@ export class ScraperService {
     const beforeCount = processUrls.length
     processUrls = processUrls.filter((url: string) => !alreadyScraped.has(url))
     if (beforeCount !== processUrls.length) {
-      this.logger.info(`Resuming: skipping ${beforeCount - processUrls.length} already-scraped URLs, ${processUrls.length} remaining`)
+      this.logger.info(
+        `Resuming: skipping ${
+          beforeCount - processUrls.length
+        } already-scraped URLs, ${processUrls.length} remaining`,
+      )
     }
     await Promise.all(
       processUrls.map((url: string) =>
@@ -277,12 +279,15 @@ export class ScraperService {
 
     // Same resume behaviour as the anime crawl: a run that dies partway through
     // does not start from the beginning.
-    const alreadyScraped: Set<string> = this.scrapeRecordService.getScrapedUrls()
+    const alreadyScraped: Set<string> =
+      this.scrapeRecordService.getScrapedUrls()
     const beforeCount: number = processUrls.length
     processUrls = processUrls.filter((url: string) => !alreadyScraped.has(url))
     if (beforeCount !== processUrls.length) {
       this.logger.info(
-        `Resuming: skipping ${beforeCount - processUrls.length} already-scraped URLs, ${processUrls.length} remaining`,
+        `Resuming: skipping ${
+          beforeCount - processUrls.length
+        } already-scraped URLs, ${processUrls.length} remaining`,
       )
     }
 
@@ -318,9 +323,7 @@ export class ScraperService {
     }
 
     // Register the dispatcher as the task handler
-    await this.puppeteerService
-      .getManager()
-      .task(taskDispatcher)
+    await this.puppeteerService.getManager().task(taskDispatcher)
 
     this.puppeteerService
       .getManager()
@@ -350,7 +353,11 @@ export class ScraperService {
     const beforeCount = processUrls.length
     processUrls = processUrls.filter((url: string) => !alreadyScraped.has(url))
     if (beforeCount !== processUrls.length) {
-      this.logger.info(`Resuming: skipping ${beforeCount - processUrls.length} already-scraped URLs, ${processUrls.length} remaining`)
+      this.logger.info(
+        `Resuming: skipping ${
+          beforeCount - processUrls.length
+        } already-scraped URLs, ${processUrls.length} remaining`,
+      )
     }
     await Promise.all(
       processUrls.map((url: string) =>
@@ -504,9 +511,7 @@ export class ScraperService {
     }
 
     // Register the dispatcher as the task handler
-    await this.puppeteerService
-      .getManager()
-      .task(taskDispatcher)
+    await this.puppeteerService.getManager().task(taskDispatcher)
 
     this.puppeteerService
       .getManager()
@@ -523,7 +528,7 @@ export class ScraperService {
 
     const seasonalURL = this.myanimelistService.generateSeasonalURL(seasonYear)
     this.logger.info(`Collecting seasonal anime from: ${seasonalURL}`)
-    
+
     await this.puppeteerService.getManager().queue({
       url: seasonalURL,
       seasonYear: seasonYear,

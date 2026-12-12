@@ -46,6 +46,16 @@ import { DeduplicateCommand } from './deduplicate.command'
     }),
   ],
   controllers: [],
-  providers: [NewCommand, MangaCommand, ScraperCommand, CollectCommand, CollectMangaCommand, DeduplicateCommand, SeasonalCommand, YearCommand, ValidateCommand],
+  providers: [
+    NewCommand,
+    MangaCommand,
+    ScraperCommand,
+    CollectCommand,
+    CollectMangaCommand,
+    DeduplicateCommand,
+    SeasonalCommand,
+    YearCommand,
+    ValidateCommand,
+  ],
 })
 export class ScraperCommandModule {}
