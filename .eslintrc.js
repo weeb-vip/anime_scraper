@@ -8,7 +8,6 @@ module.exports = {
     'jest',
     'import',
     'promise',
-    'levitate',
     'unicorn',
     'ordered-imports',
     '@typescript-eslint/eslint-plugin',
