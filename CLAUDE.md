@@ -71,6 +71,12 @@ npm run start seasonal --season SUMMER_2025 --headless --limit=1
 # MAL's season pages (no argument, or 'current', means the current year)
 npm run start year current --headless --limit=1
 
+# Re-run specific pages (at most 200): URLs, or JSON specs carrying the data
+# the page was first queued with. This is what a retry from the admin panel runs.
+npm run start items --headless --limit=1 \
+  https://myanimelist.net/anime/1/Cowboy_Bebop \
+  '{"kind":"person","url":"https://myanimelist.net/people/118/Romi_Park","givenName":"Romi","familyName":"Park"}'
+
 # Collect data using puppeteer cluster
 npm run start collect
 
@@ -88,7 +94,7 @@ npm run start deduplicate
 - **Cluster management**: Puppeteer-cluster for concurrent browser operations
 
 ### Key Modules
-- `commander/`: CLI command definitions (scrape, collect, deduplicate, new, seasonal, year)
+- `commander/`: CLI command definitions (scrape, collect, deduplicate, new, seasonal, year, items)
 - `scraper/`: Core scraping service orchestration
 - `anime/`: Anime data management (entities, repositories, services)
 - `myanimelist/` & `anidb/`: Site-specific scraping implementations
@@ -96,6 +102,12 @@ npm run start deduplicate
 - `postgres-connector/`: Database configuration and connection
 - `scrape_record/`: Tracking scraping operations and progress
 - `config/`: Configuration management for environment-specific settings
+- `progress/`: Per-item progress. ClusterManager gives every queued page an id,
+  kind, parent and label, and publishes item.queued / started / finished /
+  failed and run.summary events to NATS JetStream on `scrape.runs.<run>.items`
+  when `NATSURL` and `SCRAPE_RUN` are set (scraper-api folds them for the admin
+  panel). Without them the scraper logs a warning and runs as before. Log lines
+  written while handling an item carry an `[item:<id>]` tag.
 
 ### Application Entry Points
 - `src/main.ts`: Application entry point that starts the server

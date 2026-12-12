@@ -1,16 +1,70 @@
 import { ElementHandle, Page } from 'puppeteer'
 import { Cluster } from 'puppeteer-cluster'
+import { ItemLog, ItemTracker } from '../progress/itemTracker'
+import { createSink } from '../progress/natsSink'
+import { EventSink } from '../progress/progress.types'
+
+/** Retries after the first attempt. A task gets RETRY_LIMIT + 1 attempts, each retry at the back of the queue. */
+export const RETRY_LIMIT = 3
+
+const consoleLog: ItemLog = (level, message, itemId) => {
+  const line = `${itemId ? `[item:${itemId}] ` : ''}${message}`
+  // eslint-disable-next-line no-console
+  ;(level === 'error'
+    ? console.error
+    : level === 'warn'
+    ? console.warn
+    : console.log)(line)
+}
+
+export interface LaunchOptions {
+  concurrency: number
+  puppeteer: any
+  headless: boolean
+  executablePath?: string
+  /** Where the tracker's own lines go; winston in the app, console otherwise. */
+  log?: ItemLog
+  /** Progress events: NATS URL and the run (Job) name. Either missing turns them off. */
+  natsUrl?: string
+  run?: string
+}
 
 class ClusterManager {
   private cluster: Cluster<any, any>
+  private tracker: ItemTracker | null = null
+  private sink: EventSink | null = null
+  private log: ItemLog = consoleLog
 
-  public async launch({ concurrency, puppeteer, headless, executablePath }) {
-    console.log('THE EX', executablePath)
+  /**
+   * Starts the browser cluster, and the item tracking that reports each queued
+   * page to scraper-api (see ../progress). Every queue() and task() below goes
+   * through the tracker, so the scrape handlers need not know about it.
+   */
+  public async launch({
+    concurrency,
+    puppeteer,
+    headless,
+    executablePath,
+    log,
+    natsUrl,
+    run,
+  }: LaunchOptions) {
+    this.log = log || consoleLog
+    this.log('debug', `chromium at ${executablePath}`)
+    this.sink = await createSink({ natsUrl, run }, (level, message) =>
+      this.log(level, message),
+    )
+    this.tracker = new ItemTracker({
+      run: run || 'local',
+      sink: this.sink,
+      maxAttempts: RETRY_LIMIT + 1,
+      log: this.log,
+    })
     this.cluster = await Cluster.launch({
       executablePath,
       concurrency: Cluster.CONCURRENCY_CONTEXT,
       maxConcurrency: concurrency,
-      retryLimit: 3,
+      retryLimit: RETRY_LIMIT,
       timeout: 5 * 60 * 1000, // 5 minutes
       monitor: false,
       puppeteer,
@@ -33,26 +87,70 @@ class ClusterManager {
         ],
       },
     })
+    // The one taskerror handler. It reports the failure as an item event and
+    // logs it with a readable label; the per-command handlers it replaces
+    // printed "[object Object]" for everything queued as an object.
+    this.cluster.on('taskerror', (err: any, data: any, willRetry: boolean) =>
+      this.tracker.onTaskError(err, data, willRetry),
+    )
+    this.tracker.runStarted(process.argv.slice(2).join(' '), concurrency)
   }
 
-  public queue(...args) {
-    // @ts-ignore
-    return this.cluster.queue(...args)
+  /**
+   * Queues a page. The tracker gives it an id, kind, parent and label first,
+   * and may decline it: a voice actor is queued once per run, however many
+   * cast lists name them.
+   */
+  public async queue(data: any, taskFunction?: (args: any) => Promise<any>) {
+    if (!this.tracker) {
+      return this.cluster.queue(data, taskFunction)
+    }
+    const item = this.tracker.enqueue(data)
+    if (!item) {
+      this.log(
+        'debug',
+        `already queued in this run, not queuing again: ${
+          typeof data === 'string' ? data : data && data.url
+        }`,
+      )
+      return
+    }
+    return taskFunction
+      ? this.cluster.queue(item, this.tracker.wrapTask(taskFunction))
+      : this.cluster.queue(item)
   }
 
-  public idle(...args) {
-    // @ts-ignore
-    return this.cluster.idle(...args)
+  public idle() {
+    return this.cluster.idle()
   }
 
-  public task(...args) {
-    // @ts-ignore
-    return this.cluster.task(...args)
+  public task(taskFunction: (args: any) => Promise<any>) {
+    return this.cluster.task(
+      this.tracker ? this.tracker.wrapTask(taskFunction) : taskFunction,
+    )
   }
 
-  public close(...args) {
-    // @ts-ignore
-    return this.cluster.close(...args)
+  /** Reports the run's summary, sends any progress events still buffered, then closes the browsers. */
+  public async close() {
+    if (this.tracker) {
+      const counts = this.tracker.counts()
+      this.log(
+        'info',
+        `run finished: ${counts.known} items, ${counts.ok} done, ${counts.partial} partial, ${counts.failed} failed` +
+          (this.tracker.dedupedCount
+            ? `, ${this.tracker.dedupedCount} repeat voice actors skipped`
+            : ''),
+      )
+      this.tracker.runSummary()
+    }
+    if (this.sink) {
+      await this.sink.flush()
+    }
+    return this.cluster.close()
+  }
+
+  public getTracker(): ItemTracker | null {
+    return this.tracker
   }
 
   public getCluster() {
@@ -195,7 +293,6 @@ class ClusterManager {
       'An issue occurred during element search. Has a page been instantiated?',
     )
   }
-
 }
 
 export default ClusterManager

@@ -9,14 +9,15 @@ import { AnimeService } from '../anime/anime.service'
 import { ScrapeRecordService } from '../scrape_record/scrape_record.service'
 import { AnimeEpisodesEntity } from '../anime/repository/animeEpisodes.entity'
 import clusterManager from '../puppeteer/clusterManager'
-import { IAnimeRequest } from './interfaces'
-import { MyanimelistlinkRepository } from './repository/myanimelist.repository'
-import { RECORD_TYPE } from './repository/interface'
 import { AnimeStaffEntity } from '../anime/repository/animeStaff.entity'
 import { AnimeCharacterEntity } from '../anime/repository/animeCharacters.entity'
 import { SeasonYear, parseSeasonYear, Season } from '../common/season.types'
 import { WorkService } from '../work/work.service'
 import { cleanScrapedList } from '../common/scrapedList'
+import { labelCurrentItem } from '../progress/itemContext'
+import { RECORD_TYPE } from './repository/interface'
+import { MyanimelistlinkRepository } from './repository/myanimelist.repository'
+import { IAnimeRequest } from './interfaces'
 import {
   readAdaptations,
   pickSourceAdaptation,
@@ -66,7 +67,11 @@ export class MyanimelistService {
   // Which pieces of data to scrape. `main` (anime metadata + seasons) is always
   // the anchor; `characters` and `episodes` are the expensive extra crawls that
   // the `--data` flag can skip. Defaults to everything.
-  private scrapeDataTypes: Set<string> = new Set(['main', 'characters', 'episodes'])
+  private scrapeDataTypes: Set<string> = new Set([
+    'main',
+    'characters',
+    'episodes',
+  ])
 
   setScrapeDataTypes(types?: string[]): void {
     this.scrapeDataTypes =
@@ -83,8 +88,7 @@ export class MyanimelistService {
     private readonly animeService: AnimeService,
     private readonly scrapeRecordService: ScrapeRecordService,
     private readonly workService: WorkService,
-  ) {
-  }
+  ) {}
 
   /**
    * Collects anime names from myanimelist
@@ -285,7 +289,10 @@ export class MyanimelistService {
     const { basePath } = this.mangaRequest
 
     return new Array(pages).fill(0).map(
-      (_, i: number) => `${this.baseURL}${basePath}?${QueryString.stringify({ limit: i * 50 })}`,
+      (_, i: number) =>
+        `${this.baseURL}${basePath}?${QueryString.stringify({
+          limit: i * 50,
+        })}`,
     )
   }
 
@@ -297,19 +304,24 @@ export class MyanimelistService {
       'c[1]': 'd',
       cv: '2',
       w: '1',
-      show: 0
+      show: 0,
     }
 
-    const urls = [`${this.baseURL}${basePath}?${QueryString.stringify(params)}`, ...(new Array(20).fill(0).map((_, i) => {
-      params['show'] += 50
-      return `${this.baseURL}${basePath}?${QueryString.stringify(params)}`
-    }))]
+    const urls = [
+      `${this.baseURL}${basePath}?${QueryString.stringify(params)}`,
+      ...new Array(20).fill(0).map((_, i) => {
+        params['show'] += 50
+        return `${this.baseURL}${basePath}?${QueryString.stringify(params)}`
+      }),
+    ]
     return urls
   }
 
   // generate anime urls, default for new is false
   async generateAnimeURLs(
-    { new: isNew = false, days: days = 1 }: { new: boolean, days?: number } = { new: false },
+    { new: isNew = false, days: days = 1 }: { new: boolean; days?: number } = {
+      new: false,
+    },
   ): Promise<string[]> {
     if (isNew) {
       return (await this.myanimelistlinkRepo.getAllNewAnime(days)).map(
@@ -332,9 +344,9 @@ export class MyanimelistService {
    * adapts, which is the only part of MAL's 60,000+ manga worth having.
    */
   async generateMangaURLs(): Promise<string[]> {
-    return (await this.myanimelistlinkRepo.findAllByType(RECORD_TYPE.Manga)).map(
-      (IMyanimelist) => IMyanimelist.link,
-    )
+    return (
+      await this.myanimelistlinkRepo.findAllByType(RECORD_TYPE.Manga)
+    ).map((IMyanimelist) => IMyanimelist.link)
   }
 
   /**
@@ -363,12 +375,18 @@ export class MyanimelistService {
     this.logger.debug(`Page ${url} loaded`)
 
     // Use the more direct selector for seasonal anime links
-    const links: readonly { name: string; url: string }[] = await page.evaluate(() => {
-      return [...document.querySelectorAll('.seasonal-anime-list.js-seasonal-anime-list.js-seasonal-anime-list-key-1 .link-title')].map(a => ({
-        name: a.textContent?.trim() || 'Unknown',
-        url: (a as HTMLAnchorElement).href
-      }));
-    })
+    const links: readonly { name: string; url: string }[] = await page.evaluate(
+      () => {
+        return [
+          ...document.querySelectorAll(
+            '.seasonal-anime-list.js-seasonal-anime-list.js-seasonal-anime-list-key-1 .link-title',
+          ),
+        ].map((a) => ({
+          name: a.textContent?.trim() || 'Unknown',
+          url: (a as HTMLAnchorElement).href,
+        }))
+      },
+    )
 
     // remove query params from link.url
     links.forEach((link) => {
@@ -386,15 +404,19 @@ export class MyanimelistService {
       }),
     )
 
-    this.logger.info(`Collected ${links.length} seasonal anime for ${seasonYear}`)
+    this.logger.info(
+      `Collected ${links.length} seasonal anime for ${seasonYear}`,
+    )
 
     // Queue ALL anime pages for scraping (limit controls concurrency, not quantity)
     this.logger.info(`Queuing ${links.length} anime pages for scraping`)
-    
+
     for (const link of links) {
       await this.puppeteerService.getManager().queue({
         url: link.url,
         seasonYear: seasonYear,
+        // Only for the progress view's label; scrapeAnimePage ignores it.
+        title: link.name,
       })
     }
   }
@@ -427,23 +449,32 @@ export class MyanimelistService {
     }
   }
 
-  private async gotoWithTimeout(page: any, url: string, timeoutMs: number = 15000): Promise<boolean> {
+  private async gotoWithTimeout(
+    page: any,
+    url: string,
+    timeoutMs = 15000,
+  ): Promise<boolean> {
     try {
       await Promise.race([
         page.goto(url),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Page load timeout')), timeoutMs)
-        )
-      ]);
-      this.logger.debug(`Page loaded successfully: ${url}`);
-      return true;
+          setTimeout(() => reject(new Error('Page load timeout')), timeoutMs),
+        ),
+      ])
+      this.logger.debug(`Page loaded successfully: ${url}`)
+      return true
     } catch (error) {
       if (error.message === 'Page load timeout') {
-        this.logger.warn(`Page load timed out after ${timeoutMs}ms, continuing with partial data: ${url}`);
+        this.logger.warn(
+          `Page load timed out after ${timeoutMs}ms, continuing with partial data: ${url}`,
+        )
       } else {
-        this.logger.warn(`Page load failed, continuing with partial data: ${url}`, error.message);
+        this.logger.warn(
+          `Page load failed, continuing with partial data: ${url}`,
+          error.message,
+        )
       }
-      return false;
+      return false
     }
   }
 
@@ -464,10 +495,10 @@ export class MyanimelistService {
       //   request.continue()
       // }
     })
-    await page.setDefaultNavigationTimeout(5 * 60 * 1000);
-    const pageLoaded = await this.gotoWithTimeout(page, url);
+    await page.setDefaultNavigationTimeout(5 * 60 * 1000)
+    const pageLoaded = await this.gotoWithTimeout(page, url)
     if (!pageLoaded) {
-      this.logger.warn(`Continuing with partial page load for anime: ${url}`);
+      this.logger.warn(`Continuing with partial page load for anime: ${url}`)
     }
     await this.handleCaptchas(page)
     const elements: ElementHandle[] = await ClusterManager.findMany(
@@ -573,12 +604,12 @@ export class MyanimelistService {
       }
     }
 
-    const genres: string[] = (res['genres'] ? res['genres'].split(',') : []).map(
-      // clear out whitespace before and after
-      genre => genre.trim(),
-    ).map(
-      genre => getFirstHalfIfEqual(genre),
-    )
+    const genres: string[] = (res['genres'] ? res['genres'].split(',') : [])
+      .map(
+        // clear out whitespace before and after
+        (genre) => genre.trim(),
+      )
+      .map((genre) => getFirstHalfIfEqual(genre))
     const parsedData = {
       image_url: await ClusterManager.pageFindOne(page, '.leftside img', 'src'),
       ranking: rank,
@@ -600,10 +631,10 @@ export class MyanimelistService {
           ),
         )
           ? ParseDate(
-            res['aired'].split('to')[0].trim(),
-            'LLL d, yyyy',
-            new Date(),
-          )
+              res['aired'].split('to')[0].trim(),
+              'LLL d, yyyy',
+              new Date(),
+            )
           : null,
       endDate:
         res['aired'] &&
@@ -616,10 +647,10 @@ export class MyanimelistService {
           ),
         )
           ? ParseDate(
-            res['aired'].split('to')[1].trim(),
-            'LLL d, yyyy',
-            new Date(),
-          )
+              res['aired'].split('to')[1].trim(),
+              'LLL d, yyyy',
+              new Date(),
+            )
           : null,
       genres,
       duration: res['duration'],
@@ -631,7 +662,7 @@ export class MyanimelistService {
       rating: rating ? rating : null,
     }
     // find image by meta tag if its null
-    var image = parsedData.image_url
+    let image = parsedData.image_url
     if (image == null) {
       image = await ClusterManager.pageFindOne(
         page,
@@ -643,7 +674,10 @@ export class MyanimelistService {
     console.log(image)
     let parsedStartDate: Date | null = null
 
-    if (res['aired']?.toLowerCase() === 'not available' || res['aired'] == undefined) {
+    if (
+      res['aired']?.toLowerCase() === 'not available' ||
+      res['aired'] == undefined
+    ) {
       parsedStartDate = null
     } else {
       const airedFirstPart = res['aired'].split('to')[0].trim()
@@ -673,14 +707,17 @@ export class MyanimelistService {
     const sanitizedURL = url.split('?')[0]
 
     // Use the new method that enforces MyAnimeList link requirement
-    const upsertedAnime = await this.animeService.upsertAnimeWithMyAnimeListLink(
-      {
-        ...parsedData,
-        startDate: parsedStartDate,
-      },
-      sanitizedURL,
-      parsedData.title_en || parsedData.title_jp || 'Unknown',
-    )
+    labelCurrentItem(parsedData.title_en || parsedData.title_jp)
+
+    const upsertedAnime =
+      await this.animeService.upsertAnimeWithMyAnimeListLink(
+        {
+          ...parsedData,
+          startDate: parsedStartDate,
+        },
+        sanitizedURL,
+        parsedData.title_en || parsedData.title_jp || 'Unknown',
+      )
 
     // Record which work this anime adapts, if the page says.
     await this.captureSourceWork(page, upsertedAnime.id, res['source'])
@@ -694,7 +731,9 @@ export class MyanimelistService {
           // You can add logic here to determine status based on MyAnimeList data
           // For now, we'll default to UNKNOWN and let users classify later
         )
-        this.logger.debug(`Added season ${seasonYear} for anime: ${upsertedAnime.title_en}`)
+        this.logger.debug(
+          `Added season ${seasonYear} for anime: ${upsertedAnime.title_en}`,
+        )
       } catch (e) {
         this.logger.error(
           `Error adding season ${seasonYear} for ${upsertedAnime.title_en}: ${e.message}`,
@@ -711,7 +750,9 @@ export class MyanimelistService {
           id: upsertedAnime.id,
           type: 'characters_staff',
         })
-        this.logger.debug(`Queued character/staff scraping for ${upsertedAnime.title_en}`)
+        this.logger.debug(
+          `Queued character/staff scraping for ${upsertedAnime.title_en}`,
+        )
       } catch (e) {
         this.logger.error(
           `Error queuing characters and staff scraping for ${upsertedAnime.title_en}`,
@@ -719,19 +760,27 @@ export class MyanimelistService {
         )
       }
     } else {
-      this.logger.debug(`Skipping character/staff scraping for ${upsertedAnime.title_en} (not in --data)`)
+      this.logger.debug(
+        `Skipping character/staff scraping for ${upsertedAnime.title_en} (not in --data)`,
+      )
     }
 
     // Queue episode scraping (skipped unless 'episodes' is in the --data set).
     if (this.scrapeDataTypes.has('episodes')) {
       try {
-        await this.puppeteerService.clusterManager.queue({
-          url,
-          id: upsertedAnime.id,
-        }, async ({ page, data }) => {
-          await this.scrapeEpisode({ page, data });
-        });
-        this.logger.info(`Queued episode scraping for ${upsertedAnime.title_en}`);
+        await this.puppeteerService.clusterManager.queue(
+          {
+            url,
+            id: upsertedAnime.id,
+            type: 'episodes',
+          },
+          async ({ page, data }) => {
+            await this.scrapeEpisode({ page, data })
+          },
+        )
+        this.logger.info(
+          `Queued episode scraping for ${upsertedAnime.title_en}`,
+        )
       } catch (e) {
         this.logger.error(
           `Error queuing episodes for ${upsertedAnime.title_en}`,
@@ -739,12 +788,16 @@ export class MyanimelistService {
         )
       }
     } else {
-      this.logger.debug(`Skipping episode scraping for ${upsertedAnime.title_en} (not in --data)`)
+      this.logger.debug(
+        `Skipping episode scraping for ${upsertedAnime.title_en} (not in --data)`,
+      )
     }
 
-    this.scrapeRecordService.recordSuccessfulScrape(data)
+    // The URL, not data: seasonal runs queue an object, and its string form
+    // went into scrape_record.txt (and the log) as "[object Object]" -- which
+    // also meant a seasonal run could never be resumed from the record.
+    this.scrapeRecordService.recordSuccessfulScrape(url)
   }
-
 
   /**
    * Records each author's MyAnimeList page against their name.
@@ -761,7 +814,10 @@ export class MyanimelistService {
    * the URL is stable, and recovering it later would mean re-scraping every
    * manga page rather than reading a column.
    */
-  private async recordAuthorLinks(rows: SidebarRow[], workId: string): Promise<void> {
+  private async recordAuthorLinks(
+    rows: SidebarRow[],
+    workId: string,
+  ): Promise<void> {
     const names: string[] = rowList(rows, 'authors')
     const hrefs: string[] = rowHrefs(rows, 'authors')
 
@@ -781,7 +837,9 @@ export class MyanimelistService {
         })
       } catch (e) {
         // One unrecordable author is not a reason to fail a scraped work.
-        this.logger.warn(`Could not record author link ${href} for work ${workId}: ${e.message}`)
+        this.logger.warn(
+          `Could not record author link ${href} for work ${workId}: ${e.message}`,
+        )
       }
     }
   }
@@ -822,7 +880,9 @@ export class MyanimelistService {
 
       if (resolved && resolved.recordId) {
         await this.animeService.setSourceWork(animeId, resolved.recordId)
-        this.logger.debug(`Linked anime ${animeId} to work ${resolved.recordId}`)
+        this.logger.debug(
+          `Linked anime ${animeId} to work ${resolved.recordId}`,
+        )
 
         return
       }
@@ -834,10 +894,14 @@ export class MyanimelistService {
         link,
         type: RECORD_TYPE.Manga,
       })
-      this.logger.debug(`Recorded unresolved source work ${link} for anime ${animeId}`)
+      this.logger.debug(
+        `Recorded unresolved source work ${link} for anime ${animeId}`,
+      )
     } catch (e) {
       // A missing source relation is not a reason to fail the anime scrape.
-      this.logger.warn(`Could not capture source work for anime ${animeId}: ${e.message}`)
+      this.logger.warn(
+        `Could not capture source work for anime ${animeId}: ${e.message}`,
+      )
     }
   }
 
@@ -942,7 +1006,11 @@ export class MyanimelistService {
       'textContent',
     )
 
-    const published = parsePublished(rowText(rows, 'published'), ParseDate, isValid)
+    const published = parsePublished(
+      rowText(rows, 'published'),
+      ParseDate,
+      isValid,
+    )
 
     const sanitizedURL: string = url.split('?')[0]
 
@@ -965,8 +1033,10 @@ export class MyanimelistService {
       publishedTo: published.to,
       // Cleaned like the lists are: MAL writes an absent serialization as the
       // literal "None", and demographic is simply missing on light novels.
-      demographic: cleanScrapedList(rowList(rows, 'demographic')).join(', ') || null,
-      serialization: cleanScrapedList(rowList(rows, 'serialization')).join(', ') || null,
+      demographic:
+        cleanScrapedList(rowList(rows, 'demographic')).join(', ') || null,
+      serialization:
+        cleanScrapedList(rowList(rows, 'serialization')).join(', ') || null,
       authors: cleanScrapedList(rowList(rows, 'authors')),
       score: malNumber(scoreLabel),
       ranking: malNumber(rankContent),
@@ -1000,7 +1070,10 @@ export class MyanimelistService {
         })
         this.logger.debug(`Queued character scraping for work ${work.id}`)
       } catch (e) {
-        this.logger.error(`Error queuing character scraping for work ${work.id}`, e)
+        this.logger.error(
+          `Error queuing character scraping for work ${work.id}`,
+          e,
+        )
       }
     }
 
@@ -1044,10 +1117,14 @@ export class MyanimelistService {
           continue
         }
 
-        const source: string = await this.animeService.getSource(resolved.recordId)
+        const source: string = await this.animeService.getSource(
+          resolved.recordId,
+        )
         if (!sourceMatchesWorkType(source, workType)) {
           this.logger.debug(
-            `Skipping ${link}: source ${source || 'unknown'} does not match work type ${workType}`,
+            `Skipping ${link}: source ${
+              source || 'unknown'
+            } does not match work type ${workType}`,
           )
           continue
         }
@@ -1057,7 +1134,9 @@ export class MyanimelistService {
       }
     } catch (e) {
       // Losing the back-link is not a reason to lose the work that was scraped.
-      this.logger.warn(`Could not link adapted anime for work ${workId}: ${e.message}`)
+      this.logger.warn(
+        `Could not link adapted anime for work ${workId}: ${e.message}`,
+      )
     }
   }
 
@@ -1071,28 +1150,41 @@ export class MyanimelistService {
    * link.
    */
   public async scrapeMangaCharacters({ page, data }: any): Promise<void> {
-    const url: string = typeof data === 'string' ? data : (data.url || '')
+    const url: string = typeof data === 'string' ? data : data.url || ''
     const workId: string = data.id ? data.id.toString() : ''
 
     if (!url || !workId) {
-      this.logger.warn(`Missing url or id for manga character scraping. Data: ${JSON.stringify(data)}`)
+      this.logger.warn(
+        `Missing url or id for manga character scraping. Data: ${JSON.stringify(
+          data,
+        )}`,
+      )
       return
     }
 
     try {
       if (page.isClosed()) {
-        this.logger.warn(`Page is closed, skipping manga character scraping for ${url}`)
+        this.logger.warn(
+          `Page is closed, skipping manga character scraping for ${url}`,
+        )
         return
       }
 
       await page.setDefaultNavigationTimeout(5 * 60 * 1000)
-      const pageLoaded: boolean = await this.gotoWithTimeout(page, `${url}/characters`)
+      const pageLoaded: boolean = await this.gotoWithTimeout(
+        page,
+        `${url}/characters`,
+      )
       if (!pageLoaded) {
-        this.logger.warn(`Continuing with partial page load for characters: ${url}/characters`)
+        this.logger.warn(
+          `Continuing with partial page load for characters: ${url}/characters`,
+        )
       }
       await this.handleCaptchas(page)
     } catch (sessionError) {
-      this.logger.warn(`Session error accessing ${url}/characters: ${sessionError.message}`)
+      this.logger.warn(
+        `Session error accessing ${url}/characters: ${sessionError.message}`,
+      )
       return
     }
 
@@ -1100,7 +1192,9 @@ export class MyanimelistService {
     try {
       raw = await page.evaluate(readMangaCharacters)
     } catch (evalError) {
-      this.logger.warn(`Failed to extract manga characters from ${url}: ${evalError.message}`)
+      this.logger.warn(
+        `Failed to extract manga characters from ${url}: ${evalError.message}`,
+      )
       return
     }
 
@@ -1110,28 +1204,38 @@ export class MyanimelistService {
       return
     }
 
-    const needProfile: MangaCharacter[] = await this.saveMangaCharacters(workId, characters)
+    const needProfile: MangaCharacter[] = await this.saveMangaCharacters(
+      workId,
+      characters,
+    )
 
     // Profiles only for characters nothing has filled in yet. A character an
     // anime scrape already reached has its profile, and fetching it again
     // per work would multiply MAL requests for nothing.
     for (const character of needProfile) {
       try {
-        await this.puppeteerService.clusterManager.queue({
-          url: character.url,
-          characterName: character.name,
-          malCharacterId: character.malCharacterId,
-        }, async ({ page, data }) => {
-          try {
-            if (!page.isClosed()) {
-              await this.scrapeCharacterDetails({ page, data })
+        await this.puppeteerService.clusterManager.queue(
+          {
+            url: character.url,
+            characterName: character.name,
+            malCharacterId: character.malCharacterId,
+            type: 'character',
+          },
+          async ({ page, data }) => {
+            // Errors propagate: the cluster retries the task and counts it if it
+            // still fails, as it does every other kind of page.
+            if (page.isClosed()) {
+              throw new Error(
+                'Page closed before the character page could load',
+              )
             }
-          } catch (err) {
-            this.logger.warn(`Error scraping character details for ${data.url}: ${err.message}`)
-          }
-        })
+            await this.scrapeCharacterDetails({ page, data })
+          },
+        )
       } catch (queueError) {
-        this.logger.warn(`Failed to queue character detail scraping for ${character.url}: ${queueError.message}`)
+        this.logger.warn(
+          `Failed to queue character detail scraping for ${character.url}: ${queueError.message}`,
+        )
       }
     }
   }
@@ -1152,22 +1256,32 @@ export class MyanimelistService {
 
     for (const character of characters) {
       try {
-        const saved: AnimeCharacterEntity = await this.animeService.upsertCharacterByMalId(
-          character.malCharacterId,
-          { name: character.name, image: character.image },
-          { animeID: null, role: character.role },
+        const saved: AnimeCharacterEntity =
+          await this.animeService.upsertCharacterByMalId(
+            character.malCharacterId,
+            { name: character.name, image: character.image },
+            { animeID: null, role: character.role },
+          )
+        await this.workService.linkCharacter(
+          workId,
+          saved.id,
+          saved.name,
+          character.role,
         )
-        await this.workService.linkCharacter(workId, saved.id, saved.name, character.role)
 
         if (!saved.title && !saved.summary) {
           needProfile.push(character)
         }
       } catch (err) {
-        this.logger.warn(`Error saving character ${character.name} for work ${workId}: ${err.message}`)
+        this.logger.warn(
+          `Error saving character ${character.name} for work ${workId}: ${err.message}`,
+        )
       }
     }
 
-    this.logger.debug(`Saved ${characters.length} characters for work ${workId}`)
+    this.logger.debug(
+      `Saved ${characters.length} characters for work ${workId}`,
+    )
 
     return needProfile
   }
@@ -1175,87 +1289,107 @@ export class MyanimelistService {
   public async scrapeCharactersAndStaff({ page, data }: any) {
     // When called from queue, data is the entire queued object
     // When called directly, data has url and id properties
-    const url: string = typeof data === 'string' ? data : (data.url || '');
-    const animeId: string = data.id ? data.id.toString() : '';
-    
+    const url: string = typeof data === 'string' ? data : data.url || ''
+    const animeId: string = data.id ? data.id.toString() : ''
+
     if (!url || !animeId) {
-      this.logger.warn(`Missing url or id for character/staff scraping. Data: ${JSON.stringify(data)}`);
-      return;
+      this.logger.warn(
+        `Missing url or id for character/staff scraping. Data: ${JSON.stringify(
+          data,
+        )}`,
+      )
+      return
     }
 
     try {
       // Check if page is still accessible
       if (page.isClosed()) {
-        this.logger.warn(`Page is closed, skipping character/staff scraping for ${url}`);
-        return;
+        this.logger.warn(
+          `Page is closed, skipping character/staff scraping for ${url}`,
+        )
+        return
       }
 
-      await page.setDefaultNavigationTimeout(5 * 60 * 1000);
-      const pageLoaded = await this.gotoWithTimeout(page, `${url}/characters`);
+      await page.setDefaultNavigationTimeout(5 * 60 * 1000)
+      const pageLoaded = await this.gotoWithTimeout(page, `${url}/characters`)
       if (!pageLoaded) {
-        this.logger.warn(`Continuing with partial page load for characters: ${url}/characters`);
+        this.logger.warn(
+          `Continuing with partial page load for characters: ${url}/characters`,
+        )
       }
-      await this.handleCaptchas(page);
+      await this.handleCaptchas(page)
     } catch (sessionError) {
-      this.logger.warn(`Session error accessing ${url}/characters: ${sessionError.message}`);
-      return;
+      this.logger.warn(
+        `Session error accessing ${url}/characters: ${sessionError.message}`,
+      )
+      return
     }
 
     // Extract all data from the page in a single evaluation to avoid session errors
     let pageData: Array<{
-      characterName: string | null;
-      role: string | null;
-      image: string | null;
-      characterLink: string | null;
+      characterName: string | null
+      role: string | null
+      image: string | null
+      characterLink: string | null
       voiceActors: Array<{
-        name: string | null;
-        language: string | null;
-        link: string | null;
-        image: string | null;
-      }>;
-    }>;
+        name: string | null
+        language: string | null
+        link: string | null
+        image: string | null
+      }>
+    }>
     try {
       pageData = await page.evaluate(() => {
-        const tables = document.querySelectorAll('.anime-character-container.js-anime-character-container table.js-anime-character-table');
+        const tables = document.querySelectorAll(
+          '.anime-character-container.js-anime-character-container table.js-anime-character-table',
+        )
         const extractedData: Array<{
-          characterName: string | null;
-          role: string | null;
-          image: string | null;
-          characterLink: string | null;
+          characterName: string | null
+          role: string | null
+          image: string | null
+          characterLink: string | null
           voiceActors: Array<{
-            name: string | null;
-            language: string | null;
-            link: string | null;
-            image: string | null;
-          }>;
-        }> = [];
+            name: string | null
+            language: string | null
+            link: string | null
+            image: string | null
+          }>
+        }> = []
 
         for (const table of tables) {
-          const characterNameEl = table.querySelector('h3.h3_character_name');
-          const roleEl = table.querySelector('.spaceit_pad:nth-of-type(4)');
-          const imageEl = table.querySelector('td:nth-child(1) img') as HTMLImageElement | null;
-          const characterLinkEl = table.querySelector('.spaceit_pad:nth-of-type(3) a') as HTMLAnchorElement | null;
+          const characterNameEl = table.querySelector('h3.h3_character_name')
+          const roleEl = table.querySelector('.spaceit_pad:nth-of-type(4)')
+          const imageEl = table.querySelector(
+            'td:nth-child(1) img',
+          ) as HTMLImageElement | null
+          const characterLinkEl = table.querySelector(
+            '.spaceit_pad:nth-of-type(3) a',
+          ) as HTMLAnchorElement | null
 
-          const voiceActorRows = table.querySelectorAll('.js-anime-character-va-lang');
+          const voiceActorRows = table.querySelectorAll(
+            '.js-anime-character-va-lang',
+          )
           const voiceActors: Array<{
-            name: string | null;
-            language: string | null;
-            link: string | null;
-            image: string | null;
-          }> = [];
+            name: string | null
+            language: string | null
+            link: string | null
+            image: string | null
+          }> = []
 
           for (const row of voiceActorRows) {
-            const nameEl = row.querySelector('.spaceit_pad a');
-            const languageEl = row.querySelector('.spaceit_pad:nth-of-type(2)');
-            const linkEl = row.querySelector('.spaceit_pad a') as HTMLAnchorElement | null;
-            const imageEl = row.querySelector('img') as HTMLImageElement | null;
+            const nameEl = row.querySelector('.spaceit_pad a')
+            const languageEl = row.querySelector('.spaceit_pad:nth-of-type(2)')
+            const linkEl = row.querySelector(
+              '.spaceit_pad a',
+            ) as HTMLAnchorElement | null
+            const imageEl = row.querySelector('img') as HTMLImageElement | null
 
             voiceActors.push({
               name: nameEl?.textContent?.trim() || null,
               language: languageEl?.textContent?.trim() || null,
               link: linkEl?.href || null,
-              image: imageEl?.getAttribute('data-src') || null
-            });
+              image: imageEl?.getAttribute('data-src') || null,
+            })
           }
 
           extractedData.push({
@@ -1263,45 +1397,53 @@ export class MyanimelistService {
             role: roleEl?.textContent?.trim() || null,
             image: imageEl?.getAttribute('data-src') || null,
             characterLink: characterLinkEl?.href || null,
-            voiceActors
-          });
+            voiceActors,
+          })
         }
 
-        return extractedData;
-      });
+        return extractedData
+      })
     } catch (evalError) {
-      this.logger.warn(`Failed to extract character/staff data from ${url}: ${evalError.message}`);
-      return;
+      this.logger.warn(
+        `Failed to extract character/staff data from ${url}: ${evalError.message}`,
+      )
+      return
     }
 
     if (!pageData || pageData.length === 0) {
-      this.logger.debug(`No character/staff data found for ${url}`);
-      return;
+      this.logger.debug(`No character/staff data found for ${url}`)
+      return
     }
 
-    let characterLinks: { url: string, name: string }[] = [];
-    let staffLinks: { url: string, givenName: string, familyName: string }[] = [];
+    const characterLinks: { url: string; name: string }[] = []
+    const staffLinks: { url: string; givenName: string; familyName: string }[] =
+      []
 
     // Process the extracted data
     for (const tableData of pageData) {
       try {
-        const characterName = tableData.characterName || 'Unknown';
-        const role = tableData.role || 'Unknown';
-        const image = tableData.image;
-        const characterLink = tableData.characterLink;
+        const characterName = tableData.characterName || 'Unknown'
+        const role = tableData.role || 'Unknown'
+        const image = tableData.image
+        const characterLink = tableData.characterLink
 
         if (characterLink) {
-          characterLinks.push({ url: characterLink, name: characterName });
+          characterLinks.push({ url: characterLink, name: characterName })
         }
 
-        const character = new AnimeCharacterEntity();
-        character.animeID = animeId;
-        character.name = characterName;
-        character.image = image || null;
-        character.role = role;
+        const character = new AnimeCharacterEntity()
+        character.animeID = animeId
+        character.name = characterName
+        character.image = image || null
+        character.role = role
 
-        const upsertedCharacter = await this.animeService.upsertAnimeCharacter(animeId, character);
-        this.logger.debug(`Upserted character: ${upsertedCharacter.name} with ID: ${upsertedCharacter.id}`);
+        const upsertedCharacter = await this.animeService.upsertAnimeCharacter(
+          animeId,
+          character,
+        )
+        this.logger.debug(
+          `Upserted character: ${upsertedCharacter.name} with ID: ${upsertedCharacter.id}`,
+        )
 
         // The shared character row and this anime's link to it. The legacy
         // per-anime row above stays the one voice actors hang off, because
@@ -1312,254 +1454,315 @@ export class MyanimelistService {
             upsertedCharacter,
             malCharacterIdFromUrl(characterLink),
             role,
-          );
+          )
         } catch (linkError) {
-          this.logger.warn(`Could not link character ${characterName} to anime ${animeId}: ${linkError.message}`);
+          this.logger.warn(
+            `Could not link character ${characterName} to anime ${animeId}: ${linkError.message}`,
+          )
         }
 
         // Process voice actors from the extracted data
         for (const voiceActorData of tableData.voiceActors) {
-          const voiceActorName = voiceActorData.name || 'Unknown Unknown';
-          const voiceActorLanguage = voiceActorData.language;
-          const voiceActorLink = voiceActorData.link;
-          const voiceActorImage = voiceActorData.image;
+          const voiceActorName = voiceActorData.name || 'Unknown Unknown'
+          const voiceActorLanguage = voiceActorData.language
+          const voiceActorLink = voiceActorData.link
+          const voiceActorImage = voiceActorData.image
 
           const [familyName, givenName] = voiceActorName
             .split(',')
-            .map((part: string) => part.trim());
+            .map((part: string) => part.trim())
 
           // Ensure names are not empty or undefined for database constraints
-          const safeFamilyName = familyName || 'Unknown';
-          const safeGivenName = givenName || 'Unknown';
+          const safeFamilyName = familyName || 'Unknown'
+          const safeGivenName = givenName || 'Unknown'
 
           if (voiceActorLink) {
-            staffLinks.push({ url: voiceActorLink, givenName: safeGivenName, familyName: safeFamilyName });
+            staffLinks.push({
+              url: voiceActorLink,
+              givenName: safeGivenName,
+              familyName: safeFamilyName,
+            })
           }
 
-          const staff = new AnimeStaffEntity();
-          staff.given_name = safeGivenName;
-          staff.family_name = safeFamilyName;
-          staff.image = voiceActorImage || null;
-          staff.language = voiceActorLanguage || null;
+          const staff = new AnimeStaffEntity()
+          staff.given_name = safeGivenName
+          staff.family_name = safeFamilyName
+          staff.image = voiceActorImage || null
+          staff.language = voiceActorLanguage || null
 
-          const upsertedStaff = await this.animeService.upsertAnimeStaff(staff);
-          this.logger.debug(`Upserted voice actor: ${upsertedStaff.given_name} ${upsertedStaff.family_name}`);
+          const upsertedStaff = await this.animeService.upsertAnimeStaff(staff)
+          this.logger.debug(
+            `Upserted voice actor: ${upsertedStaff.given_name} ${upsertedStaff.family_name}`,
+          )
 
           await this.animeService.linkCharacterToStaff(
             upsertedCharacter.id,
             upsertedStaff.id,
             character.name,
             safeGivenName,
-            safeFamilyName
-          );
+            safeFamilyName,
+          )
         }
-
       } catch (err) {
-        this.logger.warn('Error scraping character/staff block', err);
+        this.logger.warn('Error scraping character/staff block', err)
       }
     }
 
     // Only queue additional scraping if we have links
     if (characterLinks.length > 0) {
-      this.logger.debug(`Queuing ${characterLinks.length} character detail scraping tasks`);
+      this.logger.debug(
+        `Queuing ${characterLinks.length} character detail scraping tasks`,
+      )
       for (const characterLink of characterLinks) {
         try {
-          await this.puppeteerService.clusterManager.queue({
-            url: characterLink.url,
-            animeId,
-            characterName: characterLink.name,
-            malCharacterId: malCharacterIdFromUrl(characterLink.url),
-          }, async ({ page, data }) => {
-            try {
-              if (!page.isClosed()) {
-                await this.scrapeCharacterDetails({ page, data });
+          await this.puppeteerService.clusterManager.queue(
+            {
+              url: characterLink.url,
+              animeId,
+              characterName: characterLink.name,
+              malCharacterId: malCharacterIdFromUrl(characterLink.url),
+              type: 'character',
+            },
+            async ({ page, data }) => {
+              // Errors propagate. They used to be caught here and logged as a
+              // warning, so the cluster saw a success: no retry, and nothing
+              // counted the failure.
+              if (page.isClosed()) {
+                throw new Error(
+                  'Page closed before the character page could load',
+                )
               }
-            } catch (err) {
-              this.logger.warn(`Error scraping character details for ${data.url}: ${err.message}`);
-            }
-          });
+              await this.scrapeCharacterDetails({ page, data })
+            },
+          )
         } catch (queueError) {
-          this.logger.warn(`Failed to queue character detail scraping for ${characterLink.url}: ${queueError.message}`);
+          this.logger.warn(
+            `Failed to queue character detail scraping for ${characterLink.url}: ${queueError.message}`,
+          )
         }
       }
     }
 
     if (staffLinks.length > 0) {
-      this.logger.debug(`Queuing ${staffLinks.length} voice actor detail scraping tasks`);
+      this.logger.debug(
+        `Queuing ${staffLinks.length} voice actor detail scraping tasks`,
+      )
       for (const staffLink of staffLinks) {
         try {
-          await this.puppeteerService.clusterManager.queue({
-            url: staffLink.url,
-            givenName: staffLink.givenName,
-            familyName: staffLink.familyName,
-          }, async ({ page, data }) => {
-            try {
-              if (!page.isClosed()) {
-                await this.scrapeVoiceActorDetails({ page, data });
+          // ClusterManager queues a voice actor once per run: every cast list
+          // they appear in names them, and each used to queue them again.
+          await this.puppeteerService.clusterManager.queue(
+            {
+              url: staffLink.url,
+              givenName: staffLink.givenName,
+              familyName: staffLink.familyName,
+              type: 'voice_actor',
+            },
+            async ({ page, data }) => {
+              // Errors propagate, so the cluster retries and counts them.
+              if (page.isClosed()) {
+                throw new Error(
+                  'Page closed before the voice actor page could load',
+                )
               }
-            } catch (err) {
-              this.logger.warn(`Error scraping voice actor details for ${data.url}: ${err.message}`);
-            }
-          });
+              await this.scrapeVoiceActorDetails({ page, data })
+            },
+          )
         } catch (queueError) {
-          this.logger.warn(`Failed to queue voice actor detail scraping for ${staffLink.url}: ${queueError.message}`);
+          this.logger.warn(
+            `Failed to queue voice actor detail scraping for ${staffLink.url}: ${queueError.message}`,
+          )
         }
       }
     }
   }
 
-
   public async scrapeCharacterDetails({ page, data }: any) {
-    const url: string = data.url;
+    const url: string = data.url
     // Absent when queued from a manga: there is no per-anime row to write,
     // only the shared character, which is found by its MAL id.
-    const animeId: string | null = data.animeId ? data.animeId.toString() : null;
-    const characterName: string = data.characterName;
-    const malCharacterId: number | null = data.malCharacterId || null;
+    const animeId: string | null = data.animeId ? data.animeId.toString() : null
+    const characterName: string = data.characterName
+    const malCharacterId: number | null = data.malCharacterId || null
 
-    await page.setDefaultNavigationTimeout(5 * 60 * 1000);
-    const pageLoaded = await this.gotoWithTimeout(page, url);
+    await page.setDefaultNavigationTimeout(5 * 60 * 1000)
+    const pageLoaded = await this.gotoWithTimeout(page, url)
     if (!pageLoaded) {
-      this.logger.warn(`Continuing with partial page load for character: ${url}`);
+      this.logger.warn(
+        `Continuing with partial page load for character: ${url}`,
+      )
     }
-    await this.handleCaptchas(page);
+    await this.handleCaptchas(page)
 
     try {
       // Extract English and Japanese names with multiple selector fallbacks
-      let fullName = '';
-      let nameEn = characterName; // Fallback to original character name
-      let nameJp = null;
+      let fullName = ''
+      let nameEn = characterName // Fallback to original character name
+      let nameJp = null
 
       try {
         // Try different possible selectors for the character name
-        fullName = await ClusterManager.pageFindOne(page, 'h2.normal_header', 'textContent') ||
-                  await ClusterManager.pageFindOne(page, 'h1.title-name', 'textContent') ||
-                  await ClusterManager.pageFindOne(page, '.h1_bold_none', 'textContent') ||
-                  characterName;
+        fullName =
+          (await ClusterManager.pageFindOne(
+            page,
+            'h2.normal_header',
+            'textContent',
+          )) ||
+          (await ClusterManager.pageFindOne(
+            page,
+            'h1.title-name',
+            'textContent',
+          )) ||
+          (await ClusterManager.pageFindOne(
+            page,
+            '.h1_bold_none',
+            'textContent',
+          )) ||
+          characterName
 
         if (fullName && fullName !== characterName) {
-          const [name, jpAliasRaw] = fullName.split('(');
-          nameEn = name.trim();
-          nameJp = jpAliasRaw?.replace(/[()]/g, '').trim() || null;
+          const [name, jpAliasRaw] = fullName.split('(')
+          nameEn = name.trim()
+          nameJp = jpAliasRaw?.replace(/[()]/g, '').trim() || null
         }
       } catch (nameError) {
-        this.logger.warn(`Could not extract character name from ${url}, using fallback: ${characterName}`);
+        this.logger.warn(
+          `Could not extract character name from ${url}, using fallback: ${characterName}`,
+        )
       }
 
       // Extract summary with error handling
-      let summary = null;
+      let summary = null
       try {
         summary = await page.evaluate(() => {
-          const header = document.querySelector('h2.normal_header') ||
-                        document.querySelector('h1.title-name') ||
-                        document.querySelector('.h1_bold_none');
-          if (!header) return null;
+          const header =
+            document.querySelector('h2.normal_header') ||
+            document.querySelector('h1.title-name') ||
+            document.querySelector('.h1_bold_none')
+          if (!header) return null
 
-          let node = header.nextSibling;
-          while (node && node.nodeType !== 3) node = node.nextSibling; // find text node
-          const text = node?.textContent?.trim() || '';
-          return text.startsWith('No biography') ? null : text;
-        });
+          let node = header.nextSibling
+          while (node && node.nodeType !== 3) node = node.nextSibling // find text node
+          const text = node?.textContent?.trim() || ''
+          return text.startsWith('No biography') ? null : text
+        })
       } catch (summaryError) {
-        this.logger.debug(`Could not extract character summary from ${url}`);
+        this.logger.debug(`Could not extract character summary from ${url}`)
       }
 
       if (malCharacterId) {
         await this.animeService.updateCharacterProfile(malCharacterId, {
           title: nameJp,
           summary,
-        });
+        })
       }
       if (!animeId) {
-        this.logger.debug(`Updated character profile: ${characterName} (MAL ${malCharacterId})`);
-        return;
+        this.logger.debug(
+          `Updated character profile: ${characterName} (MAL ${malCharacterId})`,
+        )
+        return
       }
 
-      const character = new AnimeCharacterEntity();
-      character.animeID = animeId;
-      character.name = characterName; // Use original name for consistency
-      character.title = nameJp;
-      character.role = "Main"; // fallback; real role might be per-anime not available here
-      character.summary = summary;
+      const character = new AnimeCharacterEntity()
+      character.animeID = animeId
+      character.name = characterName // Use original name for consistency
+      character.title = nameJp
+      character.role = 'Main' // fallback; real role might be per-anime not available here
+      character.summary = summary
 
       // These fields aren't available from the character detail page directly
-      character.birthday = null;
-      character.zodiac = null;
-      character.gender = null;
-      character.race = null;
-      character.height = null;
-      character.weight = null;
-      character.martial_status = null;
+      character.birthday = null
+      character.zodiac = null
+      character.gender = null
+      character.race = null
+      character.height = null
+      character.weight = null
+      character.martial_status = null
 
-      const upsertedCharacter = await this.animeService.upsertAnimeCharacter(animeId, character);
-      this.logger.debug(`Upserted character profile: ${upsertedCharacter.name} with ID: ${upsertedCharacter.id}`);
-
+      const upsertedCharacter = await this.animeService.upsertAnimeCharacter(
+        animeId,
+        character,
+      )
+      this.logger.debug(
+        `Upserted character profile: ${upsertedCharacter.name} with ID: ${upsertedCharacter.id}`,
+      )
     } catch (error) {
-      this.logger.error(`Error scraping character details for ${url}: ${error.message}`);
+      this.logger.error(
+        `Error scraping character details for ${url}: ${error.message}`,
+      )
       if (!animeId) {
         // The shared row already exists with what the list page gave it.
-        return;
+        throw error
       }
       // Still try to save basic character info
-      const character = new AnimeCharacterEntity();
-      character.animeID = animeId;
-      character.name = characterName;
-      character.title = null;
-      character.role = "Unknown";
-      character.summary = null;
-      character.birthday = null;
-      character.zodiac = null;
-      character.gender = null;
-      character.race = null;
-      character.height = null;
-      character.weight = null;
-      character.martial_status = null;
+      const character = new AnimeCharacterEntity()
+      character.animeID = animeId
+      character.name = characterName
+      character.title = null
+      character.role = 'Unknown'
+      character.summary = null
+      character.birthday = null
+      character.zodiac = null
+      character.gender = null
+      character.race = null
+      character.height = null
+      character.weight = null
+      character.martial_status = null
 
-      await this.animeService.upsertAnimeCharacter(animeId, character);
-      this.logger.debug(`Saved basic character info: ${characterName}`);
+      await this.animeService.upsertAnimeCharacter(animeId, character)
+      this.logger.debug(`Saved basic character info: ${characterName}`)
+      // The basic row is saved, but the profile is not: fail the task so the
+      // cluster retries it, and the run counts it if it never succeeds.
+      throw error
     }
   }
 
   public async scrapeVoiceActorDetails({ page, data }: any) {
-    const url: string = data.url;
-    const givenName = data.givenName;
-    const familyName = data.familyName;
+    const url: string = data.url
+    const givenName = data.givenName
+    const familyName = data.familyName
 
-    await page.setDefaultNavigationTimeout(5 * 60 * 1000);
-    const pageLoaded = await this.gotoWithTimeout(page, url);
+    await page.setDefaultNavigationTimeout(5 * 60 * 1000)
+    const pageLoaded = await this.gotoWithTimeout(page, url)
     if (!pageLoaded) {
-      this.logger.warn(`Continuing with partial page load for voice actor: ${url}`);
+      this.logger.warn(
+        `Continuing with partial page load for voice actor: ${url}`,
+      )
     }
-    await this.handleCaptchas(page);
+    await this.handleCaptchas(page)
 
     const jpGivenName = await ClusterManager.pageFindOne(
       page,
       'div.spaceit_pad:has(span.dark_text:contains("Given name"))',
-      'textContent'
-    ).then(text => text?.replace('Given name:', '').trim())
-      .catch(() => null);
+      'textContent',
+    )
+      .then((text) => text?.replace('Given name:', '').trim())
+      .catch(() => null)
 
     const jpFamilyName = await ClusterManager.pageFindOne(
       page,
       'div.spaceit_pad:has(span.dark_text:contains("Family name"))',
-      'textContent'
-    ).then(text => text?.replace('Family name:', '').trim())
-      .catch(() => null);
+      'textContent',
+    )
+      .then((text) => text?.replace('Family name:', '').trim())
+      .catch(() => null)
 
     // :contains() is a jQuery selector, not CSS -- querySelector throws
     // SyntaxError on it, the .catch below swallowed that, and every one of the
     // 22,071 staff rows ended up with a null birthday. MAL puts it in a plain
     // div.spaceit_pad as "Birthday: Feb 25, 1989", so read them and pick.
-    const birthday = await page.$$eval('div.spaceit_pad', (els: Element[]) => {
-      for (const el of els) {
-        const text = (el.textContent || '').trim();
-        if (text.startsWith('Birthday:')) {
-          // MAL renders these with irregular internal spacing ("Feb  25, 1989").
-          return text.replace('Birthday:', '').replace(/\s+/g, ' ').trim();
+    const birthday = await page
+      .$$eval('div.spaceit_pad', (els: Element[]) => {
+        for (const el of els) {
+          const text = (el.textContent || '').trim()
+          if (text.startsWith('Birthday:')) {
+            // MAL renders these with irregular internal spacing ("Feb  25, 1989").
+            return text.replace('Birthday:', '').replace(/\s+/g, ' ').trim()
+          }
         }
-      }
-      return null;
-    }).catch(() => null);
+        return null
+      })
+      .catch(() => null)
 
     // MAL uses at least three labels for this across people pages -- "Hometown",
     // "Birthplace" and "Birth place". Matching only the last is why it was
@@ -1567,29 +1770,35 @@ export class MyanimelistService {
     const birthPlace = await ClusterManager.pageFindOne(
       page,
       'div.people-informantion-more',
-      'innerHTML'
-    ).then(html => {
-      const match = html.match(/(?:Birth\s?place|Hometown):\s*(.+?)<br>/i);
-      return match ? match[1].trim() : null;
-    }).catch(() => null);
+      'innerHTML',
+    )
+      .then((html) => {
+        const match = html.match(/(?:Birth\s?place|Hometown):\s*(.+?)<br>/i)
+        return match ? match[1].trim() : null
+      })
+      .catch(() => null)
 
     const bloodType = await ClusterManager.pageFindOne(
       page,
       'div.people-informantion-more',
-      'innerHTML'
-    ).then(html => {
-      const match = html.match(/Blood type:\s*(.+?)<br>/);
-      return match ? match[1].trim() : null;
-    }).catch(() => null);
+      'innerHTML',
+    )
+      .then((html) => {
+        const match = html.match(/Blood type:\s*(.+?)<br>/)
+        return match ? match[1].trim() : null
+      })
+      .catch(() => null)
 
     const hobbies = await ClusterManager.pageFindOne(
       page,
       'div.people-informantion-more',
-      'innerHTML'
-    ).then(html => {
-      const match = html.match(/Hobbies:\s*(.+?)<br>/);
-      return match ? match[1].trim() : null;
-    }).catch(() => null);
+      'innerHTML',
+    )
+      .then((html) => {
+        const match = html.match(/Hobbies:\s*(.+?)<br>/)
+        return match ? match[1].trim() : null
+      })
+      .catch(() => null)
 
     // The biography sits in the same block as the key/value facts, after them.
     // This used to drop three hardcoded labels and keep the rest, which failed
@@ -1603,49 +1812,50 @@ export class MyanimelistService {
     const summary = await ClusterManager.pageFindOne(
       page,
       'div.people-informantion-more',
-      'innerText'
-    ).then((text: string | null) => {
-      if (!text) return null;
-      const lines = text.split('\n');
-      let i = 0;
-      while (i < lines.length) {
-        const line = lines[i].trim();
-        // A fact line, or the blank line separating the facts from the prose.
-        if (line === '' || /^[A-Z][A-Za-z ]{0,24}:\s/.test(line)) {
-          i++;
-          continue;
+      'innerText',
+    )
+      .then((text: string | null) => {
+        if (!text) return null
+        const lines = text.split('\n')
+        let i = 0
+        while (i < lines.length) {
+          const line = lines[i].trim()
+          // A fact line, or the blank line separating the facts from the prose.
+          if (line === '' || /^[A-Z][A-Za-z ]{0,24}:\s/.test(line)) {
+            i++
+            continue
+          }
+          break
         }
-        break;
-      }
-      const body = lines.slice(i).join('\n').trim();
-      return body || null;
-    }).catch(() => null);
+        const body = lines.slice(i).join('\n').trim()
+        return body || null
+      })
+      .catch(() => null)
 
     const image = await ClusterManager.pageFindOne(
       page,
       'td.borderClass img',
-      'data-src'
-    ).catch(async () =>
-      await ClusterManager.pageFindOne(page, 'td.borderClass img', 'src')
-    );
+      'data-src',
+    ).catch(
+      async () =>
+        await ClusterManager.pageFindOne(page, 'td.borderClass img', 'src'),
+    )
 
-    const staff = new AnimeStaffEntity();
-    staff.given_name = givenName || '';
-    staff.family_name = familyName || '';
-    staff.image = image || null;
-    staff.birthday = birthday || null;
-    staff.birth_place = birthPlace || null;
-    staff.blood_type = bloodType || null;
-    staff.hobbies = hobbies || null;
-    staff.summary = summary || null;
+    const staff = new AnimeStaffEntity()
+    staff.given_name = givenName || ''
+    staff.family_name = familyName || ''
+    staff.image = image || null
+    staff.birthday = birthday || null
+    staff.birth_place = birthPlace || null
+    staff.blood_type = bloodType || null
+    staff.hobbies = hobbies || null
+    staff.summary = summary || null
 
-    const upserted = await this.animeService.upsertAnimeStaff( staff);
-    this.logger.debug(`Upserted voice actor: ${upserted.given_name} ${upserted.family_name}`);
+    const upserted = await this.animeService.upsertAnimeStaff(staff)
+    this.logger.debug(
+      `Upserted voice actor: ${upserted.given_name} ${upserted.family_name}`,
+    )
   }
-
-
-
-
 
   public async scrapeEpisode({ page, data }: any): Promise<void> {
     this.logger.debug(`Collecting anime on page ${data}`)
@@ -1659,9 +1869,11 @@ export class MyanimelistService {
           }
         })*/
     await page.setDefaultNavigationTimeout(60 * 2000)
-    const pageLoaded = await this.gotoWithTimeout(page, `${url}/episode`);
+    const pageLoaded = await this.gotoWithTimeout(page, `${url}/episode`)
     if (!pageLoaded) {
-      this.logger.warn(`Continuing with partial page load for episodes: ${url}/episode`);
+      this.logger.warn(
+        `Continuing with partial page load for episodes: ${url}/episode`,
+      )
     }
     await this.handleCaptchas(page)
 
